@@ -49,7 +49,8 @@
     "AUTHORS",
     "CITATION.cff",
     "REUSE.toml",
-    "scripts/check-delivery-manifest.php"
+    "scripts/check-delivery-manifest.php",
+    ".github/workflows/larena-package-ci.yml"
   ],
   "forbidden_files": [
     "routes/*",
