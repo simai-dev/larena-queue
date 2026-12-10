@@ -21,6 +21,16 @@ return new class extends Migration
 
     public function down(): void
     {
+        if (!Schema::hasTable('larena_queue_jobs') || !Schema::hasColumn('larena_queue_jobs', 'acting_mark')) {
+            return;
+        }
+
+        // Without the column a marked job would run without its mark: such jobs end with it.
+        Schema::getConnection()->table('larena_queue_jobs')
+            ->whereNotNull('acting_mark')
+            ->whereIn('status', ['queued', 'deferred', 'retrying', 'leased', 'running'])
+            ->update(['status' => 'cancelled', 'failure_reason' => 'job_mark_unavailable']);
+
         Schema::table('larena_queue_jobs', static function (Blueprint $table): void {
             $table->dropColumn('acting_mark');
         });
