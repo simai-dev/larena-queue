@@ -14,6 +14,7 @@ final readonly class QueueJobSnapshot
      * @param array<string, mixed> $payload
      * @param array<string, scalar|null> $result
      * @param int $deferrals how many times the handler answered «not yet» (they spend no attempts)
+     * @param ?string $mark what the dispatching process said about who the job runs for (QueueJobMark); null: nothing
      */
     public function __construct(
         public string $id,
@@ -39,6 +40,7 @@ final readonly class QueueJobSnapshot
         public DateTimeImmutable $createdAt,
         public DateTimeImmutable $updatedAt,
         public int $deferrals = 0,
+        public ?string $mark = null,
     ) {
     }
 

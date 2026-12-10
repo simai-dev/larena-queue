@@ -9,6 +9,7 @@ use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\ServiceProvider;
 use Larena\Queue\Commands\QueueWorkCommand;
 use Larena\Queue\Contracts\QueueClock;
+use Larena\Queue\Contracts\QueueJobMark;
 use Larena\Queue\Contracts\QueueWorker;
 use Larena\Queue\Runtime\DurableQueueDispatcher;
 use Larena\Queue\Runtime\DurableQueueWorker;
@@ -16,6 +17,7 @@ use Larena\Queue\Runtime\JobTypeRegistry;
 use Larena\Queue\Runtime\QueueControlService;
 use Larena\Queue\Runtime\QueueMetrics;
 use Larena\Queue\Runtime\SystemQueueClock;
+use Larena\Queue\Runtime\UnmarkedQueueJobs;
 use Larena\Queue\Storage\DatabaseQueueStore;
 
 final class QueueServiceProvider extends ServiceProvider
@@ -25,6 +27,8 @@ final class QueueServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../../config/larena-queue.php', 'larena-queue');
         $this->app->singleton(JobTypeRegistry::class);
         $this->app->singleton(QueueClock::class, SystemQueueClock::class);
+        // The owner of marks (larena/access) binds its own; without one nothing is kept and a marked job is refused.
+        $this->app->bindIf(QueueJobMark::class, UnmarkedQueueJobs::class);
         $this->app->scoped(
             DatabaseQueueStore::class,
             static fn (Application $app): DatabaseQueueStore => new DatabaseQueueStore(
