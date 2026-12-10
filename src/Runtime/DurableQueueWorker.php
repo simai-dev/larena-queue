@@ -8,6 +8,7 @@ use DateInterval;
 use DateTimeImmutable;
 use Larena\Queue\Contracts\DeferrableJobDescriptor;
 use Larena\Queue\Contracts\QueueClock;
+use Larena\Queue\Contracts\QueueJobMark;
 use Larena\Queue\Contracts\QueueWorker;
 use Larena\Queue\Data\QueueExecutionContext;
 use Larena\Queue\Data\QueueJobSnapshot;
@@ -24,6 +25,8 @@ final readonly class DurableQueueWorker implements QueueWorker
         private DatabaseQueueStore $store,
         private QueueClock $clock,
         private QueueMetrics $metrics = new QueueMetrics(),
+        // The mark kept at dispatch is restored around the handler; one that cannot be fails the job.
+        private QueueJobMark $marks = new UnmarkedQueueJobs(),
     ) {
     }
 
@@ -52,8 +55,11 @@ final readonly class DurableQueueWorker implements QueueWorker
 
         try {
             $context->checkpoint();
-            $result = $this->registry->handler($lease->job->jobType)
-                ->handle($context, $lease->job->payload);
+            $handler = $this->registry->handler($lease->job->jobType);
+            $result = $this->marks->within(
+                $lease->job->mark,
+                static fn () => $handler->handle($context, $lease->job->payload),
+            );
             $context->checkpoint();
             if ($result->succeeded) {
                 $this->store->complete($lease, $result, $this->clock->now());

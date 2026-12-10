@@ -32,8 +32,13 @@ final readonly class DatabaseQueueStore
         JobDescriptor $descriptor,
         DispatchRequest $request,
         DateTimeImmutable $now,
+        ?string $mark = null,
     ): DispatchResult {
         $payloadJson = $this->canonicalJson($request->payload);
+        if ($mark !== null && ($mark === '' || strlen($mark) > 255 || !$this->marksKept())) {
+            // A mark that cannot be kept: the job is not queued without it.
+            throw new QueueOperationFailed('job_mark_unavailable');
+        }
         $jobId = bin2hex(random_bytes(16));
         $timestamp = $this->date($now);
 
@@ -44,6 +49,7 @@ final readonly class DatabaseQueueStore
             $jobId,
             $timestamp,
             $now,
+            $mark,
         ): DispatchResult {
             try {
                 $inserted = $this->database->table('larena_queue_jobs')->insertOrIgnore([
@@ -64,7 +70,7 @@ final readonly class DatabaseQueueStore
                     'available_at' => $this->date($request->availableAt ?? $now),
                     'created_at' => $timestamp,
                     'updated_at' => $timestamp,
-                ]);
+                ] + ($mark !== null ? ['acting_mark' => $mark] : []));
             } catch (Throwable) {
                 $inserted = 0;
             }
@@ -477,6 +483,13 @@ final readonly class DatabaseQueueStore
             ->where('lease_token_hash', hash('sha256', $lease->token));
     }
 
+    /** Whether the job table has the column a mark is kept in (its migration has run). */
+    private function marksKept(): bool
+    {
+        return $this->database instanceof \Illuminate\Database\Connection
+            && $this->database->getSchemaBuilder()->hasColumn('larena_queue_jobs', 'acting_mark');
+    }
+
     private function snapshot(object $row): QueueJobSnapshot
     {
         $payload = json_decode((string) $row->payload_json, true, 512, JSON_THROW_ON_ERROR);
@@ -511,6 +524,7 @@ final readonly class DatabaseQueueStore
             createdAt: $this->parseDate((string) $row->created_at),
             updatedAt: $this->parseDate((string) $row->updated_at),
             deferrals: property_exists($row, 'deferral_count') ? (int) $row->deferral_count : 0,
+            mark: property_exists($row, 'acting_mark') && is_string($row->acting_mark) && $row->acting_mark !== '' ? $row->acting_mark : null,
         );
     }
 

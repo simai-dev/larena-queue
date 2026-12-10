@@ -9,6 +9,7 @@ $tests = [
     __DIR__ . '/../tests/Unit/QueueWorkCommandTest.php',
     __DIR__ . '/../tests/Unit/QueueMetricsTest.php',
     __DIR__ . '/../tests/Integration/QueueDeferralTest.php',
+    __DIR__ . '/../tests/Integration/QueueJobMarkTest.php',
 ];
 
 foreach ($tests as $test) {
