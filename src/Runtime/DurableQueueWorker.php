@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Larena\Queue\Runtime;
 
+use Closure;
 use DateInterval;
 use DateTimeImmutable;
 use Larena\Queue\Contracts\DeferrableJobDescriptor;
@@ -56,10 +57,7 @@ final readonly class DurableQueueWorker implements QueueWorker
         try {
             $context->checkpoint();
             $handler = $this->registry->handler($lease->job->jobType);
-            $result = $this->marks->within(
-                $lease->job->mark,
-                static fn () => $handler->handle($context, $lease->job->payload),
-            );
+            $result = $this->underMark($lease->job->mark, static fn () => $handler->handle($context, $lease->job->payload));
             $context->checkpoint();
             if ($result->succeeded) {
                 $this->store->complete($lease, $result, $this->clock->now());
@@ -139,5 +137,33 @@ final readonly class DurableQueueWorker implements QueueWorker
         $from = max($job->availableAt, $job->createdAt);
 
         return max(0.0, ((float) $now->format('U.u') - (float) $from->format('U.u')) * 1000);
+    }
+
+    /**
+     * Runs the handler under the job's mark. A mark the owner cannot restore (malformed, or no owner of marks) is
+     * refused before the handler runs: the job fails at once as `job_mark_unavailable`, not retried — a retry would
+     * meet the same mark — and never runs without it.
+     *
+     * @template T
+     * @param Closure(): T $handler
+     * @return T
+     */
+    private function underMark(?string $mark, Closure $handler): mixed
+    {
+        $started = new \ArrayObject(['ran' => false]);
+        try {
+            return $this->marks->within($mark, static function () use ($handler, $started): mixed {
+                $started['ran'] = true;
+
+                return $handler();
+            });
+        } catch (QueueOperationFailed|QueueExecutionCancelled|QueueExecutionTimedOut $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            if ($started['ran'] === true) {
+                throw $exception;
+            }
+            throw new QueueOperationFailed('job_mark_unavailable');
+        }
     }
 }

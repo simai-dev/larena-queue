@@ -33,6 +33,21 @@ Consumers keep ownership of authorization, Audit policy, payload validation
 and business execution. Queue stores bounded payloads and result metadata but
 does not store raw secrets or absorb consumer business logic.
 
+A job keeps the mark of the process that queued it (`QueueJobMark`; larena/access
+binds its owner for a person's short token a machine was issued). The mark is
+taken at dispatch, never from the payload, kept in the job row (`acting_mark`)
+and given back around the handler, so the job's own Access checks stay under the
+ceiling it was queued under. A mark that cannot be kept refuses the dispatch; a
+mark the owner cannot restore (no owner, or a spoiled one) fails the job at once
+as `job_mark_unavailable` before the handler runs, without spending attempts.
+Whether the table keeps marks is asked once per process and connection.
+
+The exception: Laravel's own queue (`Bus`, `dispatch()`, `ShouldQueue` jobs,
+queued mail and notifications) carries no mark. A job queued there from a token
+request runs without the ceiling. No Larena package and no Root code uses it as
+of 2026-12-11; work that may be started from a token request and asks Access
+must go through this package, not Laravel's queue.
+
 This is not a general workflow engine or a production-readiness claim. Signed
 web tick, schedules, remote brokers, frontend and process supervision are not
 part of this runtime slice.

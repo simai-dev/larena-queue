@@ -483,11 +483,29 @@ final readonly class DatabaseQueueStore
             ->where('lease_token_hash', hash('sha256', $lease->token));
     }
 
-    /** Whether the job table has the column a mark is kept in (its migration has run). */
+    /**
+     * Whether the job table has the column a mark is kept in (its migration has run). The schema is asked once per
+     * process and connection (name and database): only «yes» is remembered, so a table without the column is asked
+     * again next time. A column dropped after it was seen makes the insert fail, so a marked job is still never queued
+     * without its mark.
+     */
     private function marksKept(): bool
     {
-        return $this->database instanceof \Illuminate\Database\Connection
-            && $this->database->getSchemaBuilder()->hasColumn('larena_queue_jobs', 'acting_mark');
+        /** @var array<string, true> $seen */
+        static $seen = [];
+        if (!$this->database instanceof \Illuminate\Database\Connection) {
+            return false;
+        }
+        $key = $this->database->getName().'|'.$this->database->getDatabaseName();
+        if (isset($seen[$key])) {
+            return true;
+        }
+        if (!$this->database->getSchemaBuilder()->hasColumn('larena_queue_jobs', 'acting_mark')) {
+            return false;
+        }
+        $seen[$key] = true;
+
+        return true;
     }
 
     private function snapshot(object $row): QueueJobSnapshot
