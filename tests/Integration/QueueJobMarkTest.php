@@ -141,6 +141,40 @@ try {
     queue_mark_assert((new DurableQueueDispatcher($registry, $store, $clock))->dispatch(new DispatchRequest('tests.marked', ['n' => 5], 'mark-5', 'corr-mark-5'))->duplicate === false, 'the default dispatcher queues as before');
     queue_mark_assert($connection->table('larena_queue_jobs')->where('idempotency_key', 'mark-5')->value('acting_mark') === null, 'the default dispatcher keeps no mark');
 
+    // A mark its owner cannot restore (malformed): refused before the handler runs, failed at once as
+    // job_mark_unavailable and not retried — never a handler exception spending attempts.
+    $strict = new class implements QueueJobMark {
+        public function capture(): ?string
+        {
+            return null;
+        }
+
+        public function within(?string $mark, Closure $run): mixed
+        {
+            if ($mark !== null && preg_match('/^user:[a-z_]+:[0-9]+\|service:[a-z]+$/', $mark) !== 1) {
+                throw new InvalidArgumentException('mark_invalid');
+            }
+
+            return $run();
+        }
+    };
+    // The unmarked job above is not this test's: out of the way, so the worker takes the spoiled one.
+    $connection->table('larena_queue_jobs')->where('idempotency_key', 'mark-5')->delete();
+    $spoiled = $dispatcher->dispatch(new DispatchRequest('tests.marked', ['n' => 6], 'mark-6', 'corr-mark-6'));
+    $connection->table('larena_queue_jobs')->where('id', $spoiled->jobId)->update(['acting_mark' => 'not a mark']);
+    $refused = (new DurableQueueWorker($registry, $store, $clock, marks: $strict))->runNext('worker-3');
+    queue_mark_assert($refused !== null && $refused->id === $spoiled->jobId && $refused->status === JobStatus::Failed && $refused->failureReason === 'job_mark_unavailable',
+        'a spoiled mark fails the job at once, got '.($refused === null ? 'none' : $refused->status->value.' '.$refused->failureReason));
+    queue_mark_assert($seen->count() === 3, 'the handler did not run under a spoiled mark');
+
+    // The schema is asked once per process for a connection that keeps marks.
+    $connection->enableQueryLog();
+    $connection->flushQueryLog();
+    $dispatcher->dispatch(new DispatchRequest('tests.marked', ['n' => 7], 'mark-7', 'corr-mark-7'));
+    $schemaQueries = array_filter($connection->getQueryLog(), static fn (array $query): bool => stripos((string) $query['query'], 'pragma') !== false || stripos((string) $query['query'], 'sqlite_master') !== false);
+    queue_mark_assert($schemaQueries === [], 'a marked dispatch does not ask the schema again, got '.json_encode(array_column($schemaQueries, 'query')));
+    $connection->disableQueryLog();
+
     echo "QueueJobMarkTest passed.\n";
 } finally {
     @unlink($databasePath);
