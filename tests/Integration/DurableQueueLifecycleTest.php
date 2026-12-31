@@ -168,10 +168,25 @@ try {
         durable_queue_descriptor('tests.crash', attempts: 2, lease: 5),
         durable_queue_handler(static fn (): QueueJobResult => QueueJobResult::success(['reclaimed' => true])),
     );
+    // The scheduler asks whether there is anything to do: a job waiting, not one whose moment is ahead or one at work.
+    durable_queue_assert(!$store->hasWork($clock->now()), 'There is nothing to do: no worker is started.');
+    $transactions = 0;
+    $capsule->getConnection()->beforeStartingTransaction(static function () use (&$transactions): void {
+        $transactions++;
+    });
+    durable_queue_assert($store->claim('idle-worker', $clock->now()) === null && $transactions === 0, 'A waiting worker opens no transaction.');
+    $ahead = $dispatcher->dispatch(new DispatchRequest('tests.crash', [], 'ahead-1', 'corr-ahead', availableAt: $clock->now()->modify('+2 seconds')));
+    durable_queue_assert(!$store->hasWork($clock->now()) && $store->hasWork($clock->now()->modify('+2 seconds')), 'A job has its moment.');
+    $control->cancel($ahead->jobId);
+    durable_queue_assert(!$store->hasWork($clock->now()->modify('+2 seconds')), 'A cancelled job is no work.');
     $crash = $dispatcher->dispatch(new DispatchRequest('tests.crash', [], 'crash-1', 'corr-crash'));
+    durable_queue_assert($store->hasWork($clock->now()), 'A job waits.');
     $crashedLease = $store->claim('crashed-worker', $clock->now());
     durable_queue_assert($crashedLease?->job->id === $crash->jobId, 'Crash fixture must be leased.');
+    durable_queue_assert($transactions > 0, 'A job is taken in a transaction.');
+    durable_queue_assert(!$store->hasWork($clock->now()), 'A job at work is its worker\'s.');
     $clock->advanceSeconds(6);
+    durable_queue_assert($store->hasWork($clock->now()), 'Its worker is gone: there is work again.');
     durable_queue_assert($control->reclaimExpired() === 1, 'Expired crash lease must be reclaimed.');
     durable_queue_assert($control->status($crash->jobId)->status === JobStatus::Retrying, 'Reclaimed job must retry.');
     $reclaimed = $worker->runNext('replacement-worker');
