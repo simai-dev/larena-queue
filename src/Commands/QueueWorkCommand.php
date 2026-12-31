@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace Larena\Queue\Commands;
 
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Container\Container;
+use Larena\Queue\Contracts\QueueClock;
 use Larena\Queue\Contracts\QueueWorker;
+use Larena\Queue\Storage\DatabaseQueueStore;
+use Throwable;
 
 final class QueueWorkCommand extends Command
 {
@@ -18,6 +22,19 @@ final class QueueWorkCommand extends Command
     public function __construct(private readonly QueueWorker $worker)
     {
         parent::__construct();
+    }
+
+    /**
+     * Whether there is a job to do, asked by the scheduler every minute so that it starts no process for nothing. Not
+     * known is yes: the command says itself what is wrong, and a failure here would end the whole pass of the scheduler.
+     */
+    public static function due(Container $app): bool
+    {
+        try {
+            return $app->make(DatabaseQueueStore::class)->hasWork($app->make(QueueClock::class)->now());
+        } catch (Throwable) {
+            return true;
+        }
     }
 
     public function handle(): int

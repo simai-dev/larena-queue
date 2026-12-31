@@ -9,6 +9,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\Query\Builder;
 use Larena\Queue\Contracts\JobDescriptor;
 use Larena\Queue\Data\DispatchRequest;
 use Larena\Queue\Data\DispatchResult;
@@ -109,18 +110,29 @@ final readonly class DatabaseQueueStore
         return $this->find($jobId) ?? throw new QueueOperationFailed('job_not_found');
     }
 
+    /**
+     * Whether claim() would find anything to do now: a job whose moment has come, or one whose worker is gone and whose
+     * lease is over. For the scheduler, so that it starts no worker for nothing, and for claim() itself; it locks nothing.
+     */
+    public function hasWork(DateTimeImmutable $now): bool
+    {
+        return $this->claimable($now)->exists() || $this->expired($now)->exists();
+    }
+
     public function claim(string $workerRef, DateTimeImmutable $now): ?QueueLease
     {
         if ($workerRef === '' || strlen($workerRef) > 128) {
             throw new QueueOperationFailed('worker_ref_invalid');
         }
+        // A waiting worker asks every few seconds: with nothing to do it opens no transaction. What is found is looked for
+        // again under the lock.
+        if (!$this->hasWork($now)) {
+            return null;
+        }
 
         return $this->database->transaction(function () use ($workerRef, $now): ?QueueLease {
             $this->reclaimExpiredInsideTransaction($now);
-            $row = $this->database->table('larena_queue_jobs')
-                ->whereIn('status', [JobStatus::Queued->value, JobStatus::Retrying->value, JobStatus::Deferred->value])
-                ->whereNull('cancel_requested_at')
-                ->where('available_at', '<=', $this->date($now))
+            $row = $this->claimable($now)
                 ->orderByDesc('priority')
                 ->orderBy('available_at')
                 ->orderBy('created_at')
@@ -383,12 +395,25 @@ final readonly class DatabaseQueueStore
         );
     }
 
-    private function reclaimExpiredInsideTransaction(DateTimeImmutable $now): int
+    private function claimable(DateTimeImmutable $now): Builder
     {
-        $rows = $this->database->table('larena_queue_jobs')
+        return $this->database->table('larena_queue_jobs')
+            ->whereIn('status', [JobStatus::Queued->value, JobStatus::Retrying->value, JobStatus::Deferred->value])
+            ->whereNull('cancel_requested_at')
+            ->where('available_at', '<=', $this->date($now));
+    }
+
+    private function expired(DateTimeImmutable $now): Builder
+    {
+        return $this->database->table('larena_queue_jobs')
             ->where('status', JobStatus::Running->value)
             ->whereNotNull('lease_expires_at')
-            ->where('lease_expires_at', '<=', $this->date($now))
+            ->where('lease_expires_at', '<=', $this->date($now));
+    }
+
+    private function reclaimExpiredInsideTransaction(DateTimeImmutable $now): int
+    {
+        $rows = $this->expired($now)
             ->lockForUpdate()
             ->get();
         $count = 0;
